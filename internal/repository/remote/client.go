@@ -192,7 +192,7 @@ func (c *Client) doJSON(ctx context.Context, method, endpoint string, body, out 
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			return err
 		}
-		return fmt.Errorf("%w: %v", domain.ErrRemoteUnavailable, err)
+		return fmt.Errorf("%w: %w", domain.ErrRemoteUnavailable, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 

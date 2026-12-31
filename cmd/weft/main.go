@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -102,8 +103,12 @@ func runDesktop(ctx context.Context, cmd *cli.Command, defaultVaultDir string, l
 	}
 	initCancel()
 
-	var app *application.App
-	ws, err := ui.NewWorkspace(ui.Params{
+	var (
+		app     *application.App
+		mainWin *application.WebviewWindow
+		ws      *ui.Workspace
+	)
+	ws, err = ui.NewWorkspace(ui.Params{
 		Vault:      vaultSvc,
 		Sync:       syncSvc,
 		Config:     cfg,
@@ -120,12 +125,29 @@ func runDesktop(ctx context.Context, cmd *cli.Command, defaultVaultDir string, l
 				if app == nil {
 					return "", fmt.Errorf("application not ready")
 				}
+				var target application.Window
+				if mainWin != nil {
+					target = mainWin
+				} else {
+					target = app.Window.Current()
+				}
+				if target != nil {
+					target.Focus()
+				}
 				dialog := app.Dialog.OpenFile().
 					SetTitle("Open Vault Folder").
+					SetMessage("Choose a folder to open as a Weft vault").
+					SetButtonText("Open Vault").
 					CanChooseDirectories(true).
-					CanChooseFiles(false)
-				if current := app.Window.Current(); current != nil {
-					dialog = dialog.AttachToWindow(current)
+					CanChooseFiles(false).
+					CanCreateDirectories(true)
+				if ws != nil {
+					if dir := ws.CurrentVaultRoot(); dir != "" {
+						dialog = dialog.SetDirectory(dir)
+					}
+				}
+				if target != nil {
+					dialog = dialog.AttachToWindow(target)
 				}
 				return dialog.PromptForSingleSelection()
 			},
@@ -159,7 +181,7 @@ func runDesktop(ctx context.Context, cmd *cli.Command, defaultVaultDir string, l
 	registerMenus(app, ws, logger)
 	registerShortcuts(app, ws, logger)
 
-	app.Window.NewFluidUIWindow(application.FluidUIWindowOptions{
+	mainWin = app.Window.NewFluidUIWindow(application.FluidUIWindowOptions{
 		Title:              "Weft",
 		Width:              1320,
 		Height:             840,
@@ -218,6 +240,9 @@ func buildSyncService(vaultRoot string, syncCfg domain.SyncConfig, logger *slog.
 
 func registerMenus(app *application.App, ws *ui.Workspace, logger *slog.Logger) {
 	menu := app.Menu.New()
+	if runtime.GOOS == "darwin" {
+		menu.AddRole(application.AppMenu)
+	}
 
 	fileMenu := menu.AddSubmenu("File")
 	fileMenu.Add("New Note").SetAccelerator("CmdOrCtrl+N").OnClick(func(*application.Context) {
@@ -230,12 +255,8 @@ func registerMenus(app *application.App, ws *ui.Workspace, logger *slog.Logger) 
 			}
 		}()
 	})
-	fileMenu.Add("Open Vault Folder...").OnClick(func(*application.Context) {
-		go func() {
-			if err := ws.SwitchVault(context.Background()); err != nil {
-				logger.Error("menu open vault failed", "err", err)
-			}
-		}()
+	fileMenu.Add("Open Vault Folder...").SetAccelerator("CmdOrCtrl+O").OnClick(func(*application.Context) {
+		ws.OpenVaultPicker()
 	})
 
 	viewMenu := menu.AddSubmenu("View")
@@ -245,7 +266,6 @@ func registerMenus(app *application.App, ws *ui.Workspace, logger *slog.Logger) 
 	viewMenu.Add("Edit Mode").OnClick(func(*application.Context) { ws.SetViewMode(ui.ViewEdit) })
 	viewMenu.Add("Split View").SetAccelerator("CmdOrCtrl+E").OnClick(func(*application.Context) { ws.SetViewMode(ui.ViewSplit) })
 	viewMenu.Add("Preview Mode").OnClick(func(*application.Context) { ws.SetViewMode(ui.ViewPreview) })
-	viewMenu.Add("Link Graph").SetAccelerator("CmdOrCtrl+G").OnClick(func(*application.Context) { ws.SetViewMode(ui.ViewGraph) })
 	viewMenu.Add("Toggle Sidebar").SetAccelerator("CmdOrCtrl+\\").OnClick(func(*application.Context) { ws.ToggleLeftPanel() })
 
 	syncMenu := menu.AddSubmenu("Sync")
@@ -263,6 +283,9 @@ func registerMenus(app *application.App, ws *ui.Workspace, logger *slog.Logger) 
 			}
 		}()
 	})
+	if runtime.GOOS == "darwin" {
+		menu.AddRole(application.WindowMenu)
+	}
 
 	app.Menu.Set(menu)
 }
@@ -280,9 +303,6 @@ func registerShortcuts(app *application.App, ws *ui.Workspace, logger *slog.Logg
 	})
 	app.KeyBinding.Add("CmdOrCtrl+E", func(application.Window) {
 		ws.SetViewMode(ui.ViewSplit)
-	})
-	app.KeyBinding.Add("CmdOrCtrl+G", func(application.Window) {
-		ws.SetViewMode(ui.ViewGraph)
 	})
 	app.KeyBinding.Add("CmdOrCtrl+\\", func(application.Window) {
 		ws.ToggleLeftPanel()

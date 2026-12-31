@@ -73,7 +73,8 @@ func (ws *Workspace) buildLeftPane() fluidui.Element {
 			IconOnly: true,
 			Variant:  fluidui.Ghost,
 			Icons:    fluidui.IconSlots{Leading: lucide.FolderOpen},
-		}).ID(idBtnOpenVault).Do(func() error { return ws.SwitchVault(context.Background()) }),
+			OnClick:  ws.OpenVaultPicker,
+		}).ID(idBtnOpenVault),
 		fluidui.NewButton("Sync & Backup Settings", fluidui.ButtonProps{
 			IconOnly: true,
 			Variant:  fluidui.Ghost,
@@ -170,10 +171,6 @@ func (ws *Workspace) buildCenterPane() fluidui.Element {
 			Variant: fluidui.Ghost,
 			OnClick: func() { ws.SetViewMode(ViewPreview) },
 		}).ID(idModePreview),
-		fluidui.NewButton("Graph", fluidui.ButtonProps{
-			Variant: fluidui.Ghost,
-			OnClick: func() { ws.SetViewMode(ViewGraph) },
-		}).ID(idModeGraph),
 		fluidui.NewButton("Save Note", fluidui.ButtonProps{
 			IconOnly: true,
 			Variant:  fluidui.Ghost,
@@ -229,37 +226,7 @@ func (ws *Workspace) buildCenterPane() fluidui.Element {
 	editorPage := fluidui.FlexRow(editor, divider, preview).
 		ID(idEditorRow).Grow(1).Fill()
 
-	fg := fluidui.NewForceGraph(idForceGraph, fluidui.ForceGraphProps{
-		Label:       "Vault Link Graph",
-		Description: "Click a node to select, press Enter or double-click to open the note.",
-		OnActivate: func(id string) {
-			go func() {
-				if err := ws.OpenNote(context.Background(), id); err != nil {
-					ws.toast("Open note failed", userFacingError(err), fluidui.Destructive)
-					return
-				}
-				ws.SetViewMode(ViewSplit)
-			}()
-		},
-	})
-	ws.forceGraph = fg
-
-	graphPage := fluidui.FlexColumn(
-		fluidui.FlexRow(
-			fluidui.Text("Link Graph").Weight(600).FontSize(14),
-			fluidui.Text("").BindText(ws.graphSummary).FontSize(12).Muted().Grow(1),
-			fluidui.Button("Reset View").Variant(fluidui.Outline).OnClick(fg.ResetView),
-			fluidui.Button("Back to Editor").Variant(fluidui.Default).OnClick(func() { ws.SetViewMode(ViewSplit) }),
-		).Gap(8).Padding(10, 14).Align(fluidui.AlignCenter).NoShrink(),
-		fg.Element.Grow(1).Fill(),
-	).Fill()
-
-	pages := fluidui.Pages(ws.centerPage).ID(idCenterPages).
-		Page(pageEditor, editorPage).
-		Page(pageGraph, graphPage).
-		Grow(1).Fill()
-
-	return fluidui.FlexColumn(toolbar, pages).
+	return fluidui.FlexColumn(toolbar, editorPage).
 		ID(idCenterPane).
 		Background(fluidui.Solid(fluidui.ColorCard)).
 		ClipContent().

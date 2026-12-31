@@ -33,19 +33,26 @@ func TestHTTPAuthEnforcement(t *testing.T) {
 	srv := httptest.NewServer(h)
 	defer srv.Close()
 
-	resp, err := http.Get(srv.URL + "/api/v1/health")
-	if err != nil {
-		t.Fatal(err)
+	get := func(url string) *http.Response {
+		t.Helper()
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, url, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resp
 	}
+
+	resp := get(srv.URL + "/api/v1/health")
 	_ = resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("health status = %d, want 200", resp.StatusCode)
 	}
 
-	resp, err = http.Get(srv.URL + "/api/v1/vaults/main/manifest")
-	if err != nil {
-		t.Fatal(err)
-	}
+	resp = get(srv.URL + "/api/v1/vaults/main/manifest")
 	_ = resp.Body.Close()
 	if resp.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("unauthed manifest status = %d, want 401", resp.StatusCode)

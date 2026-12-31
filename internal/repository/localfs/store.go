@@ -41,33 +41,34 @@ func (s *Store) Root() string {
 
 // List walks the vault and reads every non-hidden Markdown file.
 func (s *Store) List(ctx context.Context) ([]domain.Note, error) {
+	root, err := os.OpenRoot(s.root)
+	if err != nil {
+		return nil, fmt.Errorf("open vault %q: %w", s.root, err)
+	}
+	defer func() { _ = root.Close() }()
+
 	var notes []domain.Note
-	err := filepath.WalkDir(s.root, func(fullPath string, d fs.DirEntry, walkErr error) error {
+	err = fs.WalkDir(root.FS(), ".", func(notePath string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
 		}
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if fullPath == s.root {
+		if notePath == "." {
 			return nil
 		}
 		name := d.Name()
 		if strings.HasPrefix(name, ".") {
 			if d.IsDir() {
-				return filepath.SkipDir
+				return fs.SkipDir
 			}
 			return nil
 		}
 		if d.IsDir() || !strings.HasSuffix(strings.ToLower(name), ".md") {
 			return nil
 		}
-		rel, err := filepath.Rel(s.root, fullPath)
-		if err != nil {
-			return fmt.Errorf("relative path for %q: %w", fullPath, err)
-		}
-		notePath := filepath.ToSlash(rel)
-		data, err := os.ReadFile(fullPath)
+		data, err := fs.ReadFile(root.FS(), notePath)
 		if err != nil {
 			return fmt.Errorf("read note %q: %w", notePath, err)
 		}
@@ -248,7 +249,7 @@ func resolveWithin(root, relPosix string) (string, error) {
 	target := filepath.Join(root, filepath.FromSlash(relPosix))
 	rel, err := filepath.Rel(root, target)
 	if err != nil {
-		return "", fmt.Errorf("%w: %v", domain.ErrInvalidPath, err)
+		return "", fmt.Errorf("%w: %w", domain.ErrInvalidPath, err)
 	}
 	if rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) || filepath.IsAbs(rel) {
 		return "", fmt.Errorf("%w: path escapes vault root", domain.ErrInvalidPath)

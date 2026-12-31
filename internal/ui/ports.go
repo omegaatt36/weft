@@ -22,7 +22,6 @@ type VaultService interface {
 	ListTags(ctx context.Context) ([]domain.TagCount, error)
 	Backlinks(ctx context.Context, targetPath string) ([]domain.Backlink, error)
 	OutgoingLinks(ctx context.Context, sourcePath string) ([]domain.OutgoingLink, error)
-	BuildGraph(ctx context.Context) (domain.VaultGraph, error)
 }
 
 // SyncService is the consumer-owned client/server sync and backup contract.

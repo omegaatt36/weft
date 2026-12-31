@@ -4,8 +4,10 @@ import (
 	"context"
 	"io"
 	"log/slog"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/wailsapp/wails/v3/pkg/fluidui"
 
@@ -94,7 +96,7 @@ func TestWorkspaceMountEditSaveAndWikiLinks(t *testing.T) {
 }
 
 func TestWorkspaceViewModesSearchAndCommandPalette(t *testing.T) {
-	ws, ui, _ := newTestWorkspace(t)
+	ws, ui, vs := newTestWorkspace(t)
 	ctx := context.Background()
 	if err := ws.Initialize(ctx); err != nil {
 		t.Fatalf("Initialize: %v", err)
@@ -102,19 +104,30 @@ func TestWorkspaceViewModesSearchAndCommandPalette(t *testing.T) {
 	ui.Flush()
 
 	ws.SetViewMode(ViewEdit)
-	if !ws.showEditor.Get() || ws.showPreview.Get() || ws.centerPage.Get() != pageEditor {
+	if !ws.showEditor.Get() || ws.showPreview.Get() || ws.showSplitDivider.Get() {
 		t.Fatalf("unexpected edit mode flags")
 	}
 	ws.SetViewMode(ViewPreview)
-	if ws.showEditor.Get() || !ws.showPreview.Get() {
+	if ws.showEditor.Get() || !ws.showPreview.Get() || ws.showSplitDivider.Get() {
 		t.Fatalf("unexpected preview mode flags")
 	}
-	ws.SetViewMode(ViewGraph)
-	if ws.centerPage.Get() != pageGraph {
-		t.Fatalf("expected graph page")
+	ws.SetViewMode(ViewSplit)
+	if !ws.showEditor.Get() || !ws.showPreview.Get() || !ws.showSplitDivider.Get() {
+		t.Fatalf("unexpected split mode flags")
 	}
-	if ws.forceGraph.State().Nodes < 3 || ws.forceGraph.State().Edges < 2 {
-		t.Fatalf("unexpected force graph state: %+v", ws.forceGraph.State())
+	ws.SetViewMode("graph")
+	if ws.viewMode.Get() != ViewSplit {
+		t.Fatalf("removed graph mode should be ignored, got %q", ws.viewMode.Get())
+	}
+	legacyWS, err := NewWorkspace(Params{
+		Vault:  vs,
+		Config: AppConfig{VaultPath: vs.Root(), ViewMode: "graph"},
+	})
+	if err != nil {
+		t.Fatalf("NewWorkspace legacy graph mode: %v", err)
+	}
+	if legacyWS.viewMode.Get() != ViewSplit {
+		t.Fatalf("legacy graph viewMode = %q, want %q", legacyWS.viewMode.Get(), ViewSplit)
 	}
 
 	if err := ws.RunSearch(ctx, "#sync"); err != nil {
@@ -156,5 +169,183 @@ func TestBuildTreeNodesInvariants(t *testing.T) {
 	}
 	if len(expanded) == 0 {
 		t.Fatalf("expected directories to be expanded")
+	}
+}
+
+func TestOpenVaultButtonClickSwitchesVault(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	ctx := context.Background()
+
+	initialDir := t.TempDir()
+	secondDir := t.TempDir()
+	emptyDir := t.TempDir()
+
+	initialStore, err := localfs.NewStore(initialDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	initialVault, err := vault.New(initialStore, logger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := initialVault.SeedIfEmpty(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	secondStore, err := localfs.NewStore(secondDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	secondVault, err := vault.New(secondStore, logger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := secondVault.CreateNote(ctx, "Second.md", "# Second Vault\n"); err != nil {
+		t.Fatal(err)
+	}
+
+	pickResult := make(chan string, 1)
+	pickerStarted := make(chan struct{}, 2)
+	releasePicker := make(chan struct{})
+	blockPicker := false
+
+	ws, err := NewWorkspace(Params{
+		Vault:  initialVault,
+		Config: DefaultConfig(initialStore.Root()),
+		SwitchVault: func(dir string) (VaultService, SyncService, error) {
+			store, err := localfs.NewStore(dir)
+			if err != nil {
+				return nil, nil, err
+			}
+			svc, err := vault.New(store, logger)
+			if err != nil {
+				return nil, nil, err
+			}
+			return svc, nil, nil
+		},
+		Host: HostActions{
+			PickFolder: func() (string, error) {
+				pickerStarted <- struct{}{}
+				if blockPicker {
+					<-releasePicker
+				}
+				return <-pickResult, nil
+			},
+		},
+		Logger: logger,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ui := fluidui.NewUI()
+	if err := ui.AddTree(ws.Element()); err != nil {
+		t.Fatalf("AddTree: %v", err)
+	}
+	if err := ui.Layout(fluidui.Rect{W: 1280, H: 800}); err != nil {
+		t.Fatalf("Layout: %v", err)
+	}
+	ws.AttachUI(ui)
+	if err := ws.Initialize(ctx); err != nil {
+		t.Fatalf("Initialize: %v", err)
+	}
+	ui.Flush()
+
+	btn, ok := ui.Lookup(idBtnOpenVault)
+	if !ok {
+		t.Fatalf("button %q not found", idBtnOpenVault)
+	}
+	cx := btn.Bounds.X + btn.Bounds.W/2
+	cy := btn.Bounds.Y + btn.Bounds.H/2
+	// Click via pointer events to verify the button's OnClick wiring end-to-end.
+	waitSwitch := func(wantRoot string) {
+		t.Helper()
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			ui.Flush()
+			if ws.CurrentVaultRoot() == wantRoot && !ws.vaultPicking.Load() {
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Fatalf("timed out waiting for vault root %q, got %q", wantRoot, ws.CurrentVaultRoot())
+	}
+
+	// 1. Clicking Open Vault switches to secondDir.
+	pickResult <- secondDir
+	ui.PointerMove(cx, cy)
+	ui.PointerDown(cx, cy)
+	ui.PointerUp(cx, cy)
+	select {
+	case <-pickerStarted:
+	case <-time.After(3 * time.Second):
+		t.Fatal("clicking Open Vault did not invoke PickFolder")
+	}
+	waitSwitch(secondStore.Root())
+	ui.Flush()
+
+	if got := ws.vaultName.Get(); got != filepath.Base(secondStore.Root()) {
+		t.Fatalf("vaultName = %q, want %q", got, filepath.Base(secondStore.Root()))
+	}
+	if got := ws.activePath.Get(); got != "Second.md" {
+		t.Fatalf("activePath = %q, want Second.md", got)
+	}
+
+	// 2. Cancelling keeps the current vault intact.
+	pickResult <- ""
+	if err := ws.SwitchVault(ctx); err != nil {
+		t.Fatalf("SwitchVault cancel: %v", err)
+	}
+	<-pickerStarted
+	if ws.CurrentVaultRoot() != secondStore.Root() {
+		t.Fatalf("cancel changed vault root to %q", ws.CurrentVaultRoot())
+	}
+	if ws.activePath.Get() != "Second.md" {
+		t.Fatalf("cancel changed activePath to %q", ws.activePath.Get())
+	}
+
+	// 3. Re-entrancy guard ignores a second concurrent SwitchVault call.
+	blockPicker = true
+	firstDone := make(chan error, 1)
+	go func() { firstDone <- ws.SwitchVault(ctx) }()
+	<-pickerStarted
+
+	if err := ws.SwitchVault(ctx); err != nil {
+		t.Fatalf("concurrent SwitchVault returned error: %v", err)
+	}
+	select {
+	case <-pickerStarted:
+		t.Fatal("concurrent SwitchVault bypassed re-entrancy guard")
+	default:
+	}
+
+	pickResult <- ""
+	close(releasePicker)
+	if err := <-firstDone; err != nil {
+		t.Fatalf("first SwitchVault failed: %v", err)
+	}
+	blockPicker = false
+
+	// 4. Switching to an empty vault clears active note state.
+	emptyStore, err := localfs.NewStore(emptyDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pickResult <- emptyDir
+	if err := ws.SwitchVault(ctx); err != nil {
+		t.Fatalf("SwitchVault empty: %v", err)
+	}
+	<-pickerStarted
+	waitSwitch(emptyStore.Root())
+	ui.Flush()
+
+	if ws.activePath.Get() != "" {
+		t.Fatalf("empty vault activePath = %q, want empty", ws.activePath.Get())
+	}
+	if ws.activeTitle.Get() != "No note open" {
+		t.Fatalf("empty vault activeTitle = %q, want %q", ws.activeTitle.Get(), "No note open")
+	}
+	if ws.editorContent.Get() != "" {
+		t.Fatalf("empty vault editorContent = %q, want empty", ws.editorContent.Get())
 	}
 }

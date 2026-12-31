@@ -69,8 +69,17 @@ func (s *Store) Manifest(ctx context.Context, vaultID string) (domain.VaultManif
 }
 
 func (s *Store) scanNotesLocked(ctx context.Context, root string) ([]domain.ManifestEntry, error) {
+	rootFS, err := os.OpenRoot(root)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("open server vault %q: %w", root, err)
+	}
+	defer func() { _ = rootFS.Close() }()
+
 	var entries []domain.ManifestEntry
-	err := filepath.WalkDir(root, func(fullPath string, d fs.DirEntry, walkErr error) error {
+	err = fs.WalkDir(rootFS.FS(), ".", func(path string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			if errors.Is(walkErr, fs.ErrNotExist) {
 				return nil
@@ -80,13 +89,13 @@ func (s *Store) scanNotesLocked(ctx context.Context, root string) ([]domain.Mani
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if fullPath == root || d.IsDir() || strings.HasPrefix(d.Name(), ".") {
+		if path == "." || d.IsDir() || strings.HasPrefix(d.Name(), ".") {
 			return nil
 		}
 		if !strings.HasSuffix(strings.ToLower(d.Name()), ".md") {
 			return nil
 		}
-		data, err := os.ReadFile(fullPath)
+		data, err := fs.ReadFile(rootFS.FS(), path)
 		if err != nil {
 			return err
 		}
@@ -94,12 +103,8 @@ func (s *Store) scanNotesLocked(ctx context.Context, root string) ([]domain.Mani
 		if err != nil {
 			return err
 		}
-		rel, err := filepath.Rel(root, fullPath)
-		if err != nil {
-			return err
-		}
 		entries = append(entries, domain.ManifestEntry{
-			Path:      filepath.ToSlash(rel),
+			Path:      path,
 			Hash:      domain.ContentHash(string(data)),
 			UpdatedAt: info.ModTime().UTC(),
 			Size:      int64(len(data)),
@@ -328,7 +333,7 @@ func resolveWithin(root, relPosix string) (string, error) {
 	target := filepath.Join(root, filepath.FromSlash(relPosix))
 	rel, err := filepath.Rel(root, target)
 	if err != nil {
-		return "", fmt.Errorf("%w: %v", domain.ErrInvalidPath, err)
+		return "", fmt.Errorf("%w: %w", domain.ErrInvalidPath, err)
 	}
 	if rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) || filepath.IsAbs(rel) {
 		return "", fmt.Errorf("%w: path escapes root", domain.ErrInvalidPath)

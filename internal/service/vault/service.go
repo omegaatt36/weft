@@ -76,13 +76,13 @@ A native desktop Markdown editor rendered on the GPU with **Wails v3** and **Flu
 
 - Local-first plain Markdown vault with real folder trees
 - Bidirectional links like [[Architecture/Client-Server Sync|Client-Server Sync]] and [[Guides/Markdown & WikiLinks|Markdown & WikiLinks]]
-- Interactive force-directed link graph and backlinks inspector
+- Backlinks, outgoing links, and heading outline inspector
 - Ready for optional server sync and backup snapshots via the built-in HTTP server
 
 ## Quick Checklist
 
 - [x] Browse files, folders, and ` + "`#tags`" + ` from the left sidebar
-- [x] Switch between Edit, Split, Preview, and Graph views
+- [x] Switch between Edit, Split, and Preview views
 - [ ] Try the Command Palette (` + "`Cmd/Ctrl+K`" + `)
 - [ ] Configure a remote backup server in **Sync Settings**
 

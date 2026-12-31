@@ -4,9 +4,9 @@ A native desktop Markdown editor inspired by Obsidian, built entirely in Go with
 
 ## Features
 
-- **3-Pane Obsidian Workspace**: resizable file tree (folders, filter, search, `#tags`), editor/preview/graph center pane, and right inspector (outline, backlinks, outgoing links, metadata).
-- **Obsidian-Style Markdown**: YAML frontmatter parsing, `[[WikiLinks]]`, `[[Target|Alias]]`, inline `#tags`, live split preview, automatic creation of missing wiki-linked notes, and an interactive force-directed link graph.
-- **Command Palette & Shortcuts**: `Cmd/Ctrl+K` (Command Palette), `Cmd/Ctrl+S` (Save), `Cmd/Ctrl+E` (Split View), `Cmd/Ctrl+G` (Graph View), `Cmd/Ctrl+\` (Toggle Sidebar).
+- **3-Pane Obsidian Workspace**: resizable file tree (folders, filter, search, `#tags`), editor/preview center pane, and right inspector (outline, backlinks, outgoing links, metadata).
+- **Obsidian-Style Markdown**: YAML frontmatter parsing, `[[WikiLinks]]`, `[[Target|Alias]]`, inline `#tags`, live split preview, and automatic creation of missing wiki-linked notes.
+- **Command Palette & Shortcuts**: `Cmd/Ctrl+K` (Command Palette), `Cmd/Ctrl+O` (Open Vault), `Cmd/Ctrl+S` (Save), `Cmd/Ctrl+E` (Split View), `Cmd/Ctrl+\` (Toggle Sidebar).
 - **Local-First Client/Server Sync & Backups**:
   - Plain `.md` files stored on disk; hidden directories (e.g., `.weft/`) store sync baseline hashes without cluttering notes.
   - 3-way hash-based sync with optimistic locking (`expected_hash`). Divergent edits preserve local notes and save the remote version as `*.conflict-<timestamp>.md`.

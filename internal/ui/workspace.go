@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/wailsapp/wails/v3/pkg/fluidui"
 	"github.com/wailsapp/wails/v3/pkg/fluidui/lucide"
@@ -21,10 +22,6 @@ const (
 	ViewEdit    = "edit"
 	ViewSplit   = "split"
 	ViewPreview = "preview"
-	ViewGraph   = "graph"
-
-	pageEditor = "editor"
-	pageGraph  = "graph"
 )
 
 // Params supplies dependencies and initial configuration to Workspace.
@@ -54,11 +51,11 @@ type Workspace struct {
 	ui           *fluidui.UI
 	treeView     *fluidui.TreeView
 	markdownView *fluidui.MarkdownView
-	forceGraph   *fluidui.ForceGraph
 	toaster      *fluidui.Toaster
 	syncDot      *fluidui.StatusDot
 	pathBar      *fluidui.PathBar
 	syncJob      *fluidui.Job
+	vaultPicking atomic.Bool
 
 	leftCollapsed  bool
 	rightCollapsed bool
@@ -77,7 +74,6 @@ type Workspace struct {
 	wordStats        *fluidui.Property[string]
 	noteMeta         *fluidui.Property[string]
 	viewMode         *fluidui.Property[string]
-	centerPage       *fluidui.Property[string]
 	showEditor       *fluidui.Property[bool]
 	showPreview      *fluidui.Property[bool]
 	showSplitDivider *fluidui.Property[bool]
@@ -85,7 +81,6 @@ type Workspace struct {
 	searchQuery      *fluidui.Property[string]
 	syncStatus       *fluidui.Property[string]
 	syncConfigured   *fluidui.Property[bool]
-	graphSummary     *fluidui.Property[string]
 
 	searchResults *fluidui.Property[[]domain.SearchResult]
 	tagCounts     *fluidui.Property[[]domain.TagCount]
@@ -149,7 +144,6 @@ func NewWorkspace(p Params) (*Workspace, error) {
 		wordStats:        fluidui.NewProperty("0 words · 0 chars"),
 		noteMeta:         fluidui.NewProperty("Select a note to inspect metadata"),
 		viewMode:         fluidui.NewProperty(cfg.ViewMode),
-		centerPage:       fluidui.NewProperty(pageEditor),
 		showEditor:       fluidui.NewProperty(true),
 		showPreview:      fluidui.NewProperty(true),
 		showSplitDivider: fluidui.NewProperty(true),
@@ -157,7 +151,6 @@ func NewWorkspace(p Params) (*Workspace, error) {
 		searchQuery:      fluidui.NewProperty(""),
 		syncStatus:       fluidui.NewProperty("Local only"),
 		syncConfigured:   fluidui.NewProperty(p.Sync != nil),
-		graphSummary:     fluidui.NewProperty("0 notes · 0 links"),
 		searchResults:    fluidui.NewProperty([]domain.SearchResult{}),
 		tagCounts:        fluidui.NewProperty([]domain.TagCount{}),
 		headings:         fluidui.NewProperty([]domain.Heading{}),
@@ -213,7 +206,7 @@ func (ws *Workspace) AttachUI(ui *fluidui.UI) {
 	})
 }
 
-// Initialize loads the vault index, tags, graph, and opens an initial note.
+// Initialize loads the vault index, tags, and opens an initial note.
 func (ws *Workspace) Initialize(ctx context.Context) error {
 	if err := ws.reloadIndex(ctx); err != nil {
 		return err
@@ -246,6 +239,8 @@ func (ws *Workspace) Initialize(ctx context.Context) error {
 		if err := ws.OpenNote(ctx, initial); err != nil {
 			return err
 		}
+	} else {
+		ws.clearActiveNote()
 	}
 	return nil
 }
@@ -295,9 +290,6 @@ func (ws *Workspace) OpenNote(ctx context.Context, rawPath string) error {
 		if ws.treeView != nil {
 			_ = ws.treeView.Select(note.Path)
 		}
-		if ws.forceGraph != nil {
-			_ = ws.forceGraph.SetSelected(note.Path)
-		}
 	})
 	return nil
 }
@@ -323,7 +315,7 @@ func (ws *Workspace) OnEditorChange(text string) {
 	ws.refreshPreviewOnUI(text)
 }
 
-// SaveCurrent persists the active note and refreshes vault metadata and graph.
+// SaveCurrent persists the active note and refreshes vault metadata.
 func (ws *Workspace) SaveCurrent(ctx context.Context) error {
 	path := ws.activePath.Get()
 	if path == "" {
@@ -401,27 +393,7 @@ func (ws *Workspace) DeleteCurrent(ctx context.Context) error {
 		return err
 	}
 	ws.deleteOpen.Set(false)
-	ws.activePath.Set("")
-	ws.activeTitle.Set("No note open")
-	ws.mu.Lock()
-	ws.savedContent = ""
-	ws.mu.Unlock()
-	ws.postUI(func() {
-		if ws.ui != nil {
-			ws.ui.Blur()
-		}
-		ws.editorContent.Set("")
-		ws.refreshPreviewOnUI("")
-	})
-	ws.isDirty.Set(false)
-	ws.dirtyLabel.Set("Saved")
-	ws.headings.Set(nil)
-	ws.backlinks.Set(nil)
-	ws.outgoingLinks.Set(nil)
-	ws.wordStats.Set("0 words · 0 chars")
-	ws.noteMeta.Set("Select a note to inspect metadata")
-	ws.pathBar.Items = nil
-	ws.pathBar.Active = ""
+	ws.clearActiveNote()
 
 	if err := ws.reloadIndex(ctx); err != nil {
 		return err
@@ -481,7 +453,7 @@ func (ws *Workspace) RunSearch(ctx context.Context, query string) error {
 	return nil
 }
 
-// SetViewMode switches between edit, split, preview, and graph modes.
+// SetViewMode switches between edit, split, and preview modes.
 func (ws *Workspace) SetViewMode(mode string) {
 	if !isValidViewMode(mode) {
 		return
@@ -499,32 +471,20 @@ func (ws *Workspace) SetViewMode(mode string) {
 			}
 		}()
 	}
-	if mode == ViewGraph {
-		go func() {
-			if err := ws.refreshGraph(context.Background()); err != nil {
-				ws.logger.Warn("refresh graph failed", "err", err)
-			}
-		}()
-	}
 }
 
 func (ws *Workspace) applyViewMode(mode string) {
 	ws.viewMode.Set(mode)
 	switch mode {
 	case ViewEdit:
-		ws.centerPage.Set(pageEditor)
 		ws.showEditor.Set(true)
 		ws.showPreview.Set(false)
 		ws.showSplitDivider.Set(false)
 	case ViewPreview:
-		ws.centerPage.Set(pageEditor)
 		ws.showEditor.Set(false)
 		ws.showPreview.Set(true)
 		ws.showSplitDivider.Set(false)
-	case ViewGraph:
-		ws.centerPage.Set(pageGraph)
 	default:
-		ws.centerPage.Set(pageEditor)
 		ws.showEditor.Set(true)
 		ws.showPreview.Set(true)
 		ws.showSplitDivider.Set(true)
@@ -595,11 +555,11 @@ func (ws *Workspace) OpenCommandPalette() {
 	items = append(items,
 		fluidui.CommandItem{ID: "cmd:new-note", Text: "New Note", Group: "commands", Shortcut: "Cmd+N"},
 		fluidui.CommandItem{ID: "cmd:new-folder", Text: "New Folder", Group: "commands"},
+		fluidui.CommandItem{ID: "cmd:open-vault", Text: "Open Vault Folder...", Group: "commands", Shortcut: "Cmd+O"},
 		fluidui.CommandItem{ID: "cmd:save", Text: "Save Active Note", Group: "commands", Shortcut: "Cmd+S"},
 		fluidui.CommandItem{ID: "cmd:mode-edit", Text: "Switch to Edit Mode", Group: "commands"},
 		fluidui.CommandItem{ID: "cmd:mode-split", Text: "Switch to Split View", Group: "commands"},
 		fluidui.CommandItem{ID: "cmd:mode-preview", Text: "Switch to Preview Mode", Group: "commands"},
-		fluidui.CommandItem{ID: "cmd:mode-graph", Text: "Open Link Graph", Group: "commands", Shortcut: "Cmd+G"},
 		fluidui.CommandItem{ID: "cmd:sync-settings", Text: "Sync & Backup Settings", Group: "commands"},
 	)
 
@@ -626,6 +586,8 @@ func (ws *Workspace) handleCommandSelect(sel fluidui.CommandSelection) {
 		ws.newNoteOpen.Set(true)
 	case sel.ID == "cmd:new-folder":
 		ws.newFolderOpen.Set(true)
+	case sel.ID == "cmd:open-vault":
+		ws.OpenVaultPicker()
 	case sel.ID == "cmd:save":
 		go func() {
 			if err := ws.SaveCurrent(context.Background()); err != nil {
@@ -638,8 +600,6 @@ func (ws *Workspace) handleCommandSelect(sel fluidui.CommandSelection) {
 		ws.SetViewMode(ViewSplit)
 	case sel.ID == "cmd:mode-preview":
 		ws.SetViewMode(ViewPreview)
-	case sel.ID == "cmd:mode-graph":
-		ws.SetViewMode(ViewGraph)
 	case sel.ID == "cmd:sync-settings":
 		ws.settingsOpen.Set(true)
 	}
@@ -801,14 +761,43 @@ func (ws *Workspace) ApplySyncConfig(ctx context.Context) error {
 	return nil
 }
 
+// CurrentVaultRoot returns the active vault's root directory path.
+func (ws *Workspace) CurrentVaultRoot() string {
+	return ws.currentVault().Root()
+}
+
+// OpenVaultPicker opens the folder picker off the FluidUI action queue so a
+// modal dialog never blocks Save/Sync actions or triggers stall timeouts.
+func (ws *Workspace) OpenVaultPicker() {
+	go func() {
+		if err := ws.SwitchVault(context.Background()); err != nil {
+			ws.logger.Error("open vault failed", "err", err)
+			ws.toast("Open vault failed", userFacingError(err), fluidui.Destructive)
+		}
+	}()
+}
+
 // SwitchVault opens a folder picker and switches the active vault workspace.
 func (ws *Workspace) SwitchVault(ctx context.Context) error {
 	if ws.host.PickFolder == nil || ws.switchVault == nil {
 		return errors.New("vault switching is not available in this session")
 	}
+	if !ws.vaultPicking.CompareAndSwap(false, true) {
+		ws.logger.DebugContext(ctx, "vault picker already open")
+		return nil
+	}
+	defer ws.vaultPicking.Store(false)
+
+	ws.logger.InfoContext(ctx, "opening vault folder picker")
 	dir, err := ws.host.PickFolder()
-	if err != nil || strings.TrimSpace(dir) == "" {
+	if err != nil {
+		ws.logger.ErrorContext(ctx, "vault folder picker failed", "err", err)
 		return err
+	}
+	dir = strings.TrimSpace(dir)
+	if dir == "" {
+		ws.logger.DebugContext(ctx, "vault folder picker cancelled")
+		return nil
 	}
 	if ws.isDirty.Get() {
 		if err := ws.SaveCurrent(ctx); err != nil {
@@ -838,8 +827,33 @@ func (ws *Workspace) SwitchVault(ctx context.Context) error {
 	if err := ws.Initialize(ctx); err != nil {
 		return err
 	}
+	ws.logger.InfoContext(ctx, "switched vault", "root", nextVault.Root())
 	ws.toast("Opened vault", nextVault.Root(), fluidui.Default)
 	return nil
+}
+
+func (ws *Workspace) clearActiveNote() {
+	ws.activePath.Set("")
+	ws.activeTitle.Set("No note open")
+	ws.mu.Lock()
+	ws.savedContent = ""
+	ws.mu.Unlock()
+	ws.postUI(func() {
+		if ws.ui != nil {
+			ws.ui.Blur()
+		}
+		ws.editorContent.Set("")
+		ws.refreshPreviewOnUI("")
+	})
+	ws.isDirty.Set(false)
+	ws.dirtyLabel.Set("Saved")
+	ws.headings.Set(nil)
+	ws.backlinks.Set(nil)
+	ws.outgoingLinks.Set(nil)
+	ws.wordStats.Set("0 words · 0 chars")
+	ws.noteMeta.Set("Select a note to inspect metadata")
+	ws.pathBar.Items = nil
+	ws.pathBar.Active = ""
 }
 
 // FlushOnShutdown saves pending edits and cancels background sync jobs.
@@ -878,47 +892,6 @@ func (ws *Workspace) reloadIndex(ctx context.Context) error {
 		ws.vaultCount.Set(fmt.Sprintf("%d notes", len(notes)))
 	}
 	ws.postUI(ws.refreshTreeOnUI)
-	return ws.refreshGraph(ctx)
-}
-
-func (ws *Workspace) refreshGraph(ctx context.Context) error {
-	graph, err := ws.currentVault().BuildGraph(ctx)
-	if err != nil {
-		return err
-	}
-	ws.graphSummary.Set(fmt.Sprintf("%d notes · %d links", len(graph.Nodes), len(graph.Edges)))
-
-	nodes := make([]fluidui.ForceGraphNode, 0, len(graph.Nodes))
-	for _, n := range graph.Nodes {
-		radius := 14.0 + min(float64(n.Degree)*2.0, 12.0)
-		nodes = append(nodes, fluidui.ForceGraphNode{
-			ID:     n.ID,
-			Label:  n.Title,
-			Group:  cmp.Or(n.Folder, "root"),
-			Radius: radius,
-		})
-	}
-	edges := make([]fluidui.ForceGraphEdge, 0, len(graph.Edges))
-	for _, e := range graph.Edges {
-		edges = append(edges, fluidui.ForceGraphEdge{
-			ID:   e.From + "->" + e.To,
-			From: e.From,
-			To:   e.To,
-		})
-	}
-	active := ws.activePath.Get()
-	ws.postUI(func() {
-		if ws.forceGraph == nil {
-			return
-		}
-		if err := ws.forceGraph.SetData(nodes, edges); err != nil {
-			ws.logger.Warn("update force graph failed", "err", err)
-			return
-		}
-		if active != "" {
-			_ = ws.forceGraph.SetSelected(active)
-		}
-	})
 	return nil
 }
 
@@ -1095,7 +1068,7 @@ func (ws *Workspace) currentVault() VaultService {
 }
 
 func (ws *Workspace) editorModeForCreate() string {
-	if ws.viewMode.Get() == ViewGraph || ws.viewMode.Get() == ViewPreview {
+	if ws.viewMode.Get() == ViewPreview {
 		return ViewSplit
 	}
 	return ws.viewMode.Get()
@@ -1103,7 +1076,7 @@ func (ws *Workspace) editorModeForCreate() string {
 
 func isValidViewMode(mode string) bool {
 	switch mode {
-	case ViewEdit, ViewSplit, ViewPreview, ViewGraph:
+	case ViewEdit, ViewSplit, ViewPreview:
 		return true
 	}
 	return false
