@@ -1,0 +1,21 @@
+version: '3'
+
+tasks:
+  default:
+    cmds:
+      - task: fmt
+      - task: check
+      - task: test
+  fmt:
+    cmds:
+      - go tool -modfile=tools/go.mod golangci-lint fmt
+      - go mod tidy
+      - (cd tools && go mod tidy)
+  check:
+    cmds:
+      - go vet -all ./...
+      - go tool -modfile=tools/go.mod golangci-lint run
+      - go tool -modfile=tools/go.mod govulncheck ./...
+  test:
+    cmds:
+      - go test -race ./...
